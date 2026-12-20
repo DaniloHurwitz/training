@@ -5,7 +5,10 @@
    el aviso programado se reemplaza o se cancela (cada aviso tiene un identificador fijo). */
 
 const NTFY_URL = (window.AGENDA_NTFY_URL || 'https://ntfy.sh').replace(/\/$/, '');
-const PUSH_HORIZON = 70 * 3600000;   // ntfy.sh acepta hasta 3 días de anticipación
+/* ntfy.sh acepta hasta 3 días de anticipación. Con el intermediario (ntfy-proxy/worker.js, con su cola) se programa
+   una semana: el Worker guarda los avisos lejanos y los pasa a ntfy cuando entran en esa ventana. */
+const PUSH_DAYS = window.AGENDA_NTFY_URL ? 7 : 3;
+const PUSH_HORIZON = PUSH_DAYS === 7 ? 7 * 864e5 : 70 * 3600000;
 const PUSH_MIN_DELAY = 15000;        // ntfy exige al menos 10 s de demora para programar
 const PUSH_BATCH = 40;               // pedidos por tanda (ntfy.sh permite ráfagas de 60)
 const PUSH_DAILY_BUDGET = 200;       // ntfy.sh admite 250 mensajes por día desde cada conexión
@@ -62,7 +65,7 @@ function desiredPushes(now) {
   }
   const today = todayYmd();
   const morning = s.notifyDailyTime || '08:00';
-  for (let i = 0; i <= 3; i++) {
+  for (let i = 0; i <= PUSH_DAYS; i++) {
     const date = addDays(today, i);
     const ds = date.replace(/-/g, '');
     if (s.notifyDaily) add(pushSeq('dia', [ds]), timeOn(date, morning), morningDigest(date, parseTime(morning) ?? 0), ['sunny'], 3, true);
@@ -76,7 +79,7 @@ function desiredPushes(now) {
     }
   }
   if (s.notifyExams) {
-    for (const o of upcomingExams(today, EXAM_DAYS[0] + 3)) {
+    for (const o of upcomingExams(today, EXAM_DAYS[0] + PUSH_DAYS)) {
       for (const n of EXAM_DAYS) {
         const at = timeOn(addDays(o.date, -n), morning, 1);
         if (at < occStartMs(o)) add(pushSeq('examen', [o.eventId, o.origDate.replace(/-/g, ''), n]), at, examCountdown(o, n), ['memo'], n <= 1 ? 4 : 3, true);
@@ -86,7 +89,7 @@ function desiredPushes(now) {
   if (s.notifyNight) {
     // Lo que cae de madrugada: aviso la noche anterior (o esa misma madrugada, si la hora elegida es después de las 00)
     const nightMin = parseTime(s.notifyNightTime || '22:30') ?? 0;
-    for (const o of getOccurrences(today, addDays(today, 3))) {
+    for (const o of getOccurrences(today, addDays(today, PUSH_DAYS))) {
       if (o.start >= 6 * 60) continue;
       const at = timeOn(nightMin < 12 * 60 ? o.date : addDays(o.date, -1), s.notifyNightTime || '22:30');
       if (at < occStartMs(o)) add(pushSeq('noche', [o.eventId, o.origDate.replace(/-/g, '')]), at, nightWarning(o), ['crescent_moon'], 4);
@@ -273,7 +276,7 @@ async function pushNow(kind) {
 
 function pushUpcomingHtml() {
   const list = [...desiredPushes(Date.now()).values()].sort((a, b) => a.at - b.at);
-  if (!list.length) return '<p class="muted small">No hay avisos para los próximos 3 días.</p>';
+  if (!list.length) return `<p class="muted small">No hay avisos para los próximos ${PUSH_DAYS} días.</p>`;
   const when = (ms) => {
     const d = new Date(ms);
     const date = ymd(d);
@@ -301,7 +304,7 @@ function pushBlockHtml() {
     return `<h2>${icon('phone')} Avisos en el teléfono, aunque la agenda esté cerrada</h2>
       <p>Te llegan como cualquier notificación del teléfono, con todo cerrado. Usa la app gratuita <b>ntfy</b> (sin cuenta).</p>
       <div class="btn-row"><button class="btn btn-primary" data-action="push-enable">${icon('phone')} Activar avisos en el teléfono</button></div>
-      <p class="muted small">La agenda deja programados los avisos de los próximos 3 días cada vez que la abrís en cualquier dispositivo. El título y la hora de cada aviso pasan por el servicio público ntfy.sh, en un canal con nombre secreto.</p>`;
+      <p class="muted small">La agenda deja programados los avisos de los próximos ${PUSH_DAYS} días cada vez que la abrís en cualquier dispositivo. El título y la hora de cada aviso pasan por el servicio público ntfy.sh, en un canal con nombre secreto.</p>`;
   }
   return `<h2>${icon('phone')} Avisos en el teléfono, aunque la agenda esté cerrada</h2>
     <p class="sync-line" id="pushStatusLine">${pushStatusHtml()}</p>
@@ -318,7 +321,7 @@ function pushBlockHtml() {
       </li>
       <li>Probá que llegue: <button class="btn btn-sm" data-action="push-test">Enviar aviso de prueba</button></li>
     </ol>
-    <p class="muted small">Estos pasos se hacen una sola vez, desde el teléfono. Los avisos siguen la configuración de arriba. La agenda los deja programados para los próximos 3 días: si pasan más de 3 días sin abrirla en ningún dispositivo, dejan de llegar hasta que la abras.</p>
+    <p class="muted small">Estos pasos se hacen una sola vez, desde el teléfono. Los avisos siguen la configuración de arriba. La agenda los deja programados para los próximos ${PUSH_DAYS} días: si pasan más de ${PUSH_DAYS} días sin abrirla en ningún dispositivo, dejan de llegar hasta que la abras.</p>
     <p class="muted small">Los resúmenes largos se leen enteros tocándolos en ntfy. Mandarme ahora:</p>
     <div class="btn-row">
       <button class="btn btn-sm" data-action="push-now" data-kind="hoy">Resumen de hoy</button>
