@@ -102,13 +102,24 @@ async function ntfyPublish(p, now) {
   else body.click = PUBLIC_URL;
   if (p.at - now >= PUSH_MIN_DELAY) body.delay = String(Math.floor(p.at / 1000));
   // Cuerpo como texto plano: pedido "simple", sin verificación previa de CORS
-  const res = await fetch(NTFY_URL + '/', { method: 'POST', body: JSON.stringify(body) });
-  if (!res.ok) throw Object.assign(new Error('ntfy ' + res.status), { status: res.status });
+  const res = await ntfyFetch(NTFY_URL + '/', { method: 'POST', body: JSON.stringify(body) });
+  if (!res.ok) throw await ntfyHttpError(res);
+}
+
+/* fetch que marca como `network` los fallos sin respuesta (red caída, bloqueo, o 429 sin cabeceras CORS) */
+async function ntfyFetch(url, opts) {
+  try { return await fetch(url, opts); } catch (e) { throw Object.assign(new Error('sin respuesta'), { network: true }); }
+}
+
+async function ntfyHttpError(res) {
+  let detail = '';
+  try { const j = await res.json(); detail = j.error || ''; } catch (e) { /* sin cuerpo */ }
+  return Object.assign(new Error('ntfy ' + res.status), { status: res.status, detail });
 }
 
 async function ntfyCancel(seq) {
-  const res = await fetch(`${NTFY_URL}/${encodeURIComponent(DB.settings.pushTopic)}/${encodeURIComponent(seq)}/delete`);
-  if (!res.ok && res.status !== 404) throw Object.assign(new Error('ntfy ' + res.status), { status: res.status });
+  const res = await ntfyFetch(`${NTFY_URL}/${encodeURIComponent(DB.settings.pushTopic)}/${encodeURIComponent(seq)}/delete`);
+  if (!res.ok && res.status !== 404) throw await ntfyHttpError(res);
 }
 
 /* Compara lo que debería estar programado con lo ya enviado (registro compartido entre dispositivos) */
@@ -168,15 +179,18 @@ async function pushSchedule() {
   }
   const pending = Object.values(log).filter((e) => !e.del && e.at > Date.now()).length;
   const text = `${pending} ${pending === 1 ? 'aviso programado' : 'avisos programados'} para los próximos días`;
+  const failText = failed ? await pushErrorText(failed) : '';
   pushStatus = failed
-    ? { ok: false, text: failed.status === 429 ? 'ntfy pidió esperar un poco; se reintenta solo' : 'No se pudo conectar con ntfy; se reintenta solo', at: Date.now() }
+    ? { ok: false, text: failText, at: Date.now() }
     : deferred && sent.length >= PUSH_DAILY_BUDGET
       ? { ok: false, text: `${text}. Por hoy se llegó al límite de ntfy: el resto se programa más tarde`, at: Date.now() }
       : { ok: true, text, at: Date.now() };
   pushRunning = false;
   renderPushStatus();
-  if (pushAgain || (!failed && jobs.length - deferred > run.length)) { pushAgain = false; setTimeout(pushSchedule, failed ? 60000 : 6000); }
-  else if (failed) setTimeout(pushSchedule, 60000);
+  // Con límite de ntfy (429 o rechazo sin respuesta) se espera 15 min: reintentar cada minuto se come los pocos mensajes que se liberan
+  const retryMs = failed && (failed.status === 429 || failed.network) ? 15 * 60000 : 60000;
+  if (pushAgain || (!failed && jobs.length - deferred > run.length)) { pushAgain = false; setTimeout(pushSchedule, failed ? retryMs : 6000); }
+  else if (failed) setTimeout(pushSchedule, retryMs);
 }
 
 /* Llamado después de cada cambio: se agrupan los cambios seguidos */
@@ -215,8 +229,16 @@ async function disablePush() {
   toast('Avisos en el teléfono desactivados');
 }
 
-function pushErrorText(e) {
-  return e.status === 429 ? 'ntfy pidió esperar un poco. Probá de nuevo en un minuto.' : 'No se pudo conectar con ntfy. Revisá la conexión e intentá de nuevo.';
+/* Mensaje con la causa real. Sin respuesta: se pregunta a /v1/health para distinguir "ntfy.sh caído o bloqueado"
+   de "ntfy.sh responde pero rechazó el envío" (típico del límite de mensajes por conexión, que no trae CORS). */
+async function pushErrorText(e) {
+  if (e.status === 429) return 'ntfy rechazó el envío por límite de mensajes' + (e.detail ? ` (${e.detail})` : '') + '. Es por conexión a internet: todos los dispositivos de la misma red lo comparten. Se reintenta solo más tarde.';
+  if (e.status) return `ntfy respondió ${e.status}${e.detail ? ': ' + e.detail : ''}.`;
+  let up = false;
+  try { up = (await ntfyFetch(NTFY_URL + '/v1/health', { cache: 'no-store' })).ok; } catch (err) { up = false; }
+  return up
+    ? 'ntfy.sh está online pero rechazó el envío sin dar motivo: casi seguro es el límite de mensajes por día de tu conexión (se renueva de a poco). Se reintenta solo más tarde.'
+    : 'Este navegador no logra hablar con ntfy.sh (sin internet, bloqueador de anuncios/DNS o red que lo bloquea).';
 }
 
 async function pushTest(first) {
@@ -228,7 +250,7 @@ async function pushTest(first) {
     }, Date.now());
     if (!first) toast('Aviso de prueba enviado. Si tenés ntfy suscripto, ya te llegó.');
   } catch (e) {
-    toast(pushErrorText(e), { kind: 'error' });
+    toast(await pushErrorText(e), { kind: 'error' });
   }
 }
 
@@ -243,7 +265,7 @@ async function pushNow(kind) {
     await ntfyPublish({ seq: 'ya-' + Date.now().toString(36), at: Date.now(), title: t.title, message: t.body, tags: ['memo'], priority: 3, long: true }, Date.now());
     toast('Enviado. Tocalo en el teléfono para leerlo entero.');
   } catch (e) {
-    toast(pushErrorText(e), { kind: 'error' });
+    toast(await pushErrorText(e), { kind: 'error' });
   }
 }
 
