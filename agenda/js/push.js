@@ -95,15 +95,16 @@ function desiredPushes(now) {
   return out;
 }
 
+/* ntfy.sh rechaza con 403 «blocked» (sin cabeceras CORS) todo pedido del navegador que lleve la cabecera Origin,
+   y el navegador la manda en cualquier POST o GET en modo cors. Un GET en modo no-cors no la manda, así que los
+   avisos van por GET /tema/publish. La respuesta es opaca: no se leen errores HTTP, solo fallos de red. */
 async function ntfyPublish(p, now) {
-  const body = { topic: DB.settings.pushTopic, sequence_id: p.seq, title: p.title, message: p.message, tags: p.tags, priority: p.priority };
+  const q = new URLSearchParams({ message: p.message, title: p.title, tags: (p.tags || []).join(','), priority: String(p.priority), sid: p.seq });
   // Los resúmenes largos se abren en ntfy para leerlos enteros; el botón lleva a la agenda
-  if (p.long) body.actions = [{ action: 'view', label: 'Abrir agenda', url: PUBLIC_URL }];
-  else body.click = PUBLIC_URL;
-  if (p.at - now >= PUSH_MIN_DELAY) body.delay = String(Math.floor(p.at / 1000));
-  // Cuerpo como texto plano: pedido "simple", sin verificación previa de CORS
-  const res = await ntfyFetch(NTFY_URL + '/', { method: 'POST', body: JSON.stringify(body) });
-  if (!res.ok) throw await ntfyHttpError(res);
+  if (p.long) q.set('actions', `view, Abrir agenda, ${PUBLIC_URL}`);
+  else q.set('click', PUBLIC_URL);
+  if (p.at - now >= PUSH_MIN_DELAY) q.set('delay', String(Math.floor(p.at / 1000)));
+  await ntfyFetch(`${NTFY_URL}/${encodeURIComponent(DB.settings.pushTopic)}/publish?${q}`, { mode: 'no-cors', cache: 'no-store' });
 }
 
 /* fetch que marca como `network` los fallos sin respuesta (red caída, bloqueo, o 429 sin cabeceras CORS) */
@@ -118,8 +119,7 @@ async function ntfyHttpError(res) {
 }
 
 async function ntfyCancel(seq) {
-  const res = await ntfyFetch(`${NTFY_URL}/${encodeURIComponent(DB.settings.pushTopic)}/${encodeURIComponent(seq)}/delete`);
-  if (!res.ok && res.status !== 404) throw await ntfyHttpError(res);
+  await ntfyFetch(`${NTFY_URL}/${encodeURIComponent(DB.settings.pushTopic)}/${encodeURIComponent(seq)}/delete`, { mode: 'no-cors', cache: 'no-store' });
 }
 
 /* Compara lo que debería estar programado con lo ya enviado (registro compartido entre dispositivos) */
@@ -235,7 +235,7 @@ async function pushErrorText(e) {
   if (e.status === 429) return 'ntfy rechazó el envío por límite de mensajes' + (e.detail ? ` (${e.detail})` : '') + '. Es por conexión a internet: todos los dispositivos de la misma red lo comparten. Se reintenta solo más tarde.';
   if (e.status) return `ntfy respondió ${e.status}${e.detail ? ': ' + e.detail : ''}.`;
   let up = false;
-  try { up = (await ntfyFetch(NTFY_URL + '/v1/health', { cache: 'no-store' })).ok; } catch (err) { up = false; }
+  try { await ntfyFetch(NTFY_URL + '/v1/health', { mode: 'no-cors', cache: 'no-store' }); up = true; } catch (err) { up = false; }
   return up
     ? 'ntfy.sh está online pero rechazó el envío sin dar motivo: casi seguro es el límite de mensajes por día de tu conexión (se renueva de a poco). Se reintenta solo más tarde.'
     : 'Este navegador no logra hablar con ntfy.sh (sin internet, bloqueador de anuncios/DNS o red que lo bloquea).';
