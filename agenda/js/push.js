@@ -257,6 +257,17 @@ async function pushTest(first) {
   }
 }
 
+/* Vuelve a mandar todos los avisos futuros: el registro puede dar por enviados avisos que ntfy nunca recibió */
+function pushResendAll() {
+  const now = Date.now();
+  for (const [seq, e] of Object.entries(DB.pushLog)) {
+    if (!e.del && e.at > now && e.topic === DB.settings.pushTopic) DB.pushLog[seq] = Object.assign({}, e, { del: true, t: now });
+  }
+  commit(() => {});
+  toast('Reenviando todos los avisos…');
+  pushSchedule();
+}
+
 /* Mandar ya un resumen, para leerlo en el teléfono */
 async function pushNow(kind) {
   const today = todayYmd();
@@ -327,6 +338,7 @@ function pushBlockHtml() {
       <button class="btn btn-sm" data-action="push-now" data-kind="hoy">Resumen de hoy</button>
       <button class="btn btn-sm" data-action="push-now" data-kind="manana">Resumen de mañana</button>
       <button class="btn btn-sm" data-action="push-now" data-kind="semana">Resumen de la semana</button>
+      <button class="btn btn-sm" data-action="push-resend" title="Vuelve a programar en ntfy todos los avisos de los próximos días">Reenviar todos los avisos</button>
     </div>
     ${pushUpcomingHtml()}
     <div class="btn-row"><button class="btn btn-ghost btn-danger-text" data-action="push-disable">Desactivar avisos en el teléfono</button></div>`;
