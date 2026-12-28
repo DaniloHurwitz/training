@@ -42,7 +42,9 @@ export default {
     const del = u.pathname.match(/^\/([^/]+)\/([^/]+)\/delete$/);
     if (del && env.QUEUE) await env.QUEUE.delete(qkey(decodeURIComponent(del[1]), decodeURIComponent(del[2])));
 
-    const r = await fetch('https://ntfy.sh' + u.pathname + u.search, { method: req.method, body, headers: ntfyHeaders(env) });
+    let r = await fetch('https://ntfy.sh' + u.pathname + u.search, { method: req.method, body, headers: ntfyHeaders(env) });
+    // Token rechazado (vencido, borrado, mal pegado): se reintenta sin cuenta en vez de dejar de avisar
+    if (r.status === 401 && env.NTFY_TOKEN) r = await fetch('https://ntfy.sh' + u.pathname + u.search, { method: req.method, body, headers: ntfyHeaders({}) });
     const h = new Headers(r.headers);
     for (const [k, v] of Object.entries(CORS)) h.set(k, v);
     return new Response(r.body, { status: r.status, headers: h });
@@ -62,7 +64,8 @@ export default {
         const at = Number(p.delay) * 1000;
         if (at > Date.now() + WINDOW_MS) continue;
         if (at <= Date.now() + 15000) delete p.delay; // ya vencido o inminente: sale ya
-        const r = await fetch('https://ntfy.sh/', { method: 'POST', body: JSON.stringify(p), headers: ntfyHeaders(env) });
+        let r = await fetch('https://ntfy.sh/', { method: 'POST', body: JSON.stringify(p), headers: ntfyHeaders(env) });
+        if (r.status === 401 && env.NTFY_TOKEN) r = await fetch('https://ntfy.sh/', { method: 'POST', body: JSON.stringify(p), headers: ntfyHeaders({}) });
         if (r.ok || (r.status >= 400 && r.status < 500 && r.status !== 429)) await env.QUEUE.delete(k.name); // 429: se reintenta en la próxima vuelta
       }
       cursor = page.list_complete ? undefined : page.cursor;
